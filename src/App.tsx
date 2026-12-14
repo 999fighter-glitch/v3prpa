@@ -3055,6 +3055,20 @@ export default function App() {
     (/gid=\d+/i.test(effectiveSheetUrl) && !isFormResponsesSheetUrl(effectiveSheetUrl)
       ? `TUGAS PPPU5 ${formatDateDisplay(appConfig.startDate)} - ${formatDateDisplay(appConfig.endDate)}`
       : '');
+
+  const currentPeriodStr = `${formatDateDisplay(appConfig.startDate)} - ${formatDateDisplay(appConfig.endDate)}`;
+  const expectedTargetSheetName = `TUGAS PPPU5 ${currentPeriodStr}`;
+
+  const isSheetCreatedForPeriod = Boolean(
+    (activeTargetSheetName && (
+      activeTargetSheetName.trim().toLowerCase() === expectedTargetSheetName.trim().toLowerCase() ||
+      activeTargetSheetName.toLowerCase().includes(currentPeriodStr.toLowerCase())
+    )) ||
+    (lastSubmittedSheetName && lastSubmittedSheetName.toLowerCase().includes(currentPeriodStr.toLowerCase())) ||
+    (activeTargetSheetUrl && /gid=\d+/i.test(activeTargetSheetUrl) && !isFormResponsesSheetUrl(activeTargetSheetUrl, activeTargetSheetName)) ||
+    records.some((r) => r.tempohTugasan && r.tempohTugasan.trim() === currentPeriodStr.trim())
+  );
+
   const bannerDriveFileId = extractDriveFileId(appConfig.logoUrl);
   const resolvedLogoSrc = bannerDriveFileId
     ? logoFallbackAttempted
@@ -3066,20 +3080,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col justify-between bg-slate-50 text-slate-800 relative">
-      {/* Top-Right Icon-Only Admin Panel Button (+ Semak Sheet button ONLY when Admin session active) */}
+      {/* Top-Right Icon-Only Admin Panel Button */}
       <div className="absolute top-2.5 right-2.5 sm:top-4 sm:right-4 z-30 flex items-center gap-1.5">
-        {isAdminAuthenticated && (
-          <button
-            type="button"
-            onClick={() => checkSheetChangesForAdmin(true, 'Semakan Status & Perubahan Sheet (Admin)')}
-            aria-label="Semak Perubahan Sheet (Admin)"
-            title="Semak Perubahan Sheet (Akses Admin)"
-            className="h-9 sm:h-10 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-500 shadow-md flex items-center gap-1.5 text-[11px] font-semibold transition-colors"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Pantau Sheet</span>
-          </button>
-        )}
         <button
           type="button"
           onClick={() => setAdminModalOpen(true)}
@@ -3157,6 +3159,26 @@ export default function App() {
                 </button>
               )}
             </div>
+
+            {/* Dipaparkan hanya jika sheet bagi tempoh permohonan telah dicipta */}
+            {isSheetCreatedForPeriod && !appConfig.hideSelectedButton && (
+              <div className="mt-3.5 sm:mt-4 flex flex-col sm:flex-row sm:flex-wrap justify-center items-stretch sm:items-center gap-2 sm:gap-2.5">
+                <a
+                  href={effectiveSheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={
+                    effectiveSheetName
+                      ? `Buka helaian sasaran: ${effectiveSheetName}`
+                      : `Buka Rekod Permohonan Roster (${currentPeriodStr})`
+                  }
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 px-3.5 py-2.5 sm:py-2 rounded-xl transition-colors border border-sky-200 min-h-[42px] sm:min-h-[40px]"
+                >
+                  <ExternalLink className="w-4 h-4 shrink-0" />
+                  <span>Buka Rekod Permohonan Roster</span>
+                </a>
+              </div>
+            )}
           </div>
         </header>
 

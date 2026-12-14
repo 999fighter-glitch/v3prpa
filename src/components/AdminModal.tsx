@@ -1455,10 +1455,16 @@ export function AdminModal({
                 </div>
 
                 {(() => {
-                  const expectedSheetName = `TUGAS PPPU5 ${formatDateDisplay(startDate)} - ${formatDateDisplay(endDate)}`;
+                  const periodStr = `${formatDateDisplay(startDate)} - ${formatDateDisplay(endDate)}`;
+                  const expectedSheetName = `TUGAS PPPU5 ${periodStr}`;
                   const isSheetAlreadyExists =
-                    Boolean(activeTargetSheetName && activeTargetSheetName.trim().toLowerCase() === expectedSheetName.trim().toLowerCase()) ||
-                    records.some(r => r.tempohTugasan && r.tempohTugasan.trim() === `${formatDateDisplay(startDate)} - ${formatDateDisplay(endDate)}`.trim());
+                    Boolean(
+                      (activeTargetSheetName && (
+                        activeTargetSheetName.trim().toLowerCase() === expectedSheetName.trim().toLowerCase() ||
+                        activeTargetSheetName.toLowerCase().includes(periodStr.toLowerCase())
+                      )) ||
+                      records.some((r) => r.tempohTugasan && r.tempohTugasan.trim() === periodStr.trim())
+                    );
 
                   return (
                     <div className="space-y-2.5">
