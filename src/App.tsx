@@ -16,13 +16,19 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
-  Zap,
+  Users,
 } from 'lucide-react';
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminModal } from './components/AdminModal';
+import {
+  AdminSheetChangeAlert,
+  AdminSheetChangePopupModal,
+  SheetMonitorSnapshot,
+  SheetRowDigest,
+} from './components/AdminSheetChangePopupModal';
 import { ErrorLogEntry, LogHistoryModal } from './components/LogHistoryModal';
 import { NotificationModal, NotificationState } from './components/NotificationModal';
-import { SplashNotificationModal } from './components/SplashNotificationModal';
+import { RosterDisplayEntry, RosterListModal } from './components/RosterListModal';
 import {
   ConfirmationShiftItem,
   SubmitConfirmationModal,
@@ -39,6 +45,7 @@ import {
   DEFAULT_CONFIG,
   formatDateDayMonth,
   formatDateDisplay,
+  formatStaffDisplayName,
   generateDateItems,
   generateRosterPeriods,
   normalizeAppVersion,
@@ -55,6 +62,8 @@ const STORAGE_BROWSER_EMAIL_HISTORY_KEY = 'ppp_u5_browser_email_history_v2';
 const STORAGE_BROWSER_ACTIVE_EMAIL_KEY = 'ppp_u5_browser_active_email_v2';
 const STORAGE_ERROR_LOGS_KEY = 'ppp_u5_error_logs_v1';
 const STORAGE_FORM_DRAFT_KEY = 'ppp_u5_form_draft_v1';
+const STORAGE_ADMIN_SESSION_KEY = 'ppp_u5_admin_session_v1';
+const STORAGE_SHEET_MONITOR_SNAPSHOT_KEY = 'ppp_u5_sheet_monitor_snapshot_v1';
 
 interface FormDraftData {
   step: 1 | 2;
@@ -73,6 +82,8 @@ interface FormDraftData {
 }
 
 interface StaffDirectoryEntry {
+  uniqId?: string;
+  bil?: string;
   email: string;
   nama: string;
   noTelefon: string;
@@ -256,6 +267,7 @@ export default function App() {
           'https://script.google.com/macros/s/AKfycbzxQRBVfBGOOlRQoZfsekfU8ULNEV4aygDUEzQS0EOn8fTPrNcJQQ2x1q-Hs6N4u8tx5g/exec',
           'https://script.google.com/macros/s/AKfycbwkr0hiEuDjdWFfkYGqcD25hQpuGC4qA3054LQs6FDtANX3dT7wSR2o5J8ShwsXPuJlQg/exec',
           'https://script.google.com/macros/s/AKfycbwo658onRKeksqp4vULUYYMG31L9tvHNvZK9291MP3jOpwpZjDhpTbNarbd6LdvloLrMQ/exec',
+          'https://script.google.com/macros/s/AKfycbyFRgSIoMa1xl5HWIbx0NpDNSW4oLYwRUpVwWINqdpaeTXa7yrTArx2R7UobhIV58UNAw/exec',
         ];
         const resolvedGasUrl =
           !parsed.gasWebAppUrl || legacyGasUrls.includes(parsed.gasWebAppUrl)
@@ -264,7 +276,8 @@ export default function App() {
         const isLegacySheetUrl =
           !parsed.recordSpreadsheetUrl ||
           parsed.recordSpreadsheetUrl.includes('1ibZUZIs6vFiwDVhNNa1G_K9Fz4oRmoIgtoGsJg3vp6c') ||
-          parsed.recordSpreadsheetUrl.includes('1n_Esf6YOSVe1OuWiSoJHbXmYSAmcii8IADyfqoHekQQ');
+          parsed.recordSpreadsheetUrl.includes('1n_Esf6YOSVe1OuWiSoJHbXmYSAmcii8IADyfqoHekQQ') ||
+          parsed.recordSpreadsheetUrl.includes('gid=151344881');
         const resolvedSheetUrl =
           isLegacySheetUrl || !parsed.recordSpreadsheetUrl
             ? DEFAULT_CONFIG.recordSpreadsheetUrl
@@ -386,6 +399,7 @@ export default function App() {
   });
   const [staffRecordsByName, setStaffRecordsByName] = useState<Record<string, StaffDirectoryEntry>>({});
   const [staffRecordsByEmail, setStaffRecordsByEmail] = useState<Record<string, StaffDirectoryEntry>>({});
+  const [sheetStaffNames, setSheetStaffNames] = useState<string[]>([]);
   const [phoneLookupStatus, setPhoneLookupStatus] = useState<'idle' | 'checking' | 'found' | 'missing'>(
     initialFormDraft?.phoneLookupStatus ?? 'idle'
   );
@@ -406,6 +420,19 @@ export default function App() {
 
   // Modals & Logs
   const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(STORAGE_ADMIN_SESSION_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [adminSheetAlert, setAdminSheetAlert] = useState<AdminSheetChangeAlert | null>(null);
+  const [isSyncingDualSheet, setIsSyncingDualSheet] = useState(false);
+  const [staffDirectoryRefreshNonce, setStaffDirectoryRefreshNonce] = useState(0);
+  const [rosterListOpen, setRosterListOpen] = useState(false);
+  const [isLoadingStaffDirectory, setIsLoadingStaffDirectory] = useState(false);
+  const [staffDirectorySheetName, setStaffDirectorySheetName] = useState('ROSTER NAMA');
   const [logHistoryOpen, setLogHistoryOpen] = useState(false);
   const [errorLogs, setErrorLogs] = useState<ErrorLogEntry[]>(() => {
     try {
@@ -424,10 +451,6 @@ export default function App() {
   const [confirmSummary, setConfirmSummary] = useState<SubmitConfirmationSummary | null>(null);
   const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
   const [whatsappSummaryText, setWhatsappSummaryText] = useState('');
-  const [showSplashPopup, setShowSplashPopup] = useState(true);
-  const handleCloseSplash = useCallback(() => {
-    setShowSplashPopup(false);
-  }, []);
   const [notification, setNotification] = useState<NotificationState>({
     open: false,
     title: '',
@@ -443,12 +466,88 @@ export default function App() {
   const phoneLookupReqRef = useRef(0);
   const lastResolvedPeriodRef = useRef('');
   const lastLoggedStaffDirKeyRef = useRef('');
+  const lastAdminAlertSignatureRef = useRef('');
 
   const rosterPeriods = useMemo(() => generateRosterPeriods(), []);
   const dateItems = useMemo(
     () => generateDateItems(appConfig.startDate, appConfig.endDate),
     [appConfig.startDate, appConfig.endDate]
   );
+
+  const availableStaffNames = useMemo(() => {
+    const rawSource = sheetStaffNames.length > 0 ? sheetStaffNames : STAFF_NAMES;
+    const seen = new Map<string, string>();
+    for (const rawName of rawSource) {
+      const cleanFull = normalizeStaffKey(rawName);
+      if (!cleanFull || !formatStaffDisplayName(cleanFull)) continue;
+      if (!seen.has(cleanFull)) {
+        seen.set(cleanFull, cleanFull);
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) =>
+      formatStaffDisplayName(a).localeCompare(formatStaffDisplayName(b))
+    );
+  }, [sheetStaffNames]);
+
+  const rosterDisplayEntries = useMemo<RosterDisplayEntry[]>(() => {
+    const recordValues = Object.values(staffRecordsByName);
+    const hasSheetData = sheetStaffNames.length > 0 || recordValues.length > 0;
+    const rawNames = hasSheetData
+      ? sheetStaffNames.length > 0
+        ? sheetStaffNames
+        : recordValues.map((e) => e.nama).filter(Boolean)
+      : STAFF_NAMES;
+
+    const dedup = new Map<string, RosterDisplayEntry>();
+    for (const rawName of rawNames) {
+      const key = normalizeStaffKey(rawName);
+      if (!key || dedup.has(key)) continue;
+      const entry = staffRecordsByName[key];
+      dedup.set(key, {
+        uniqId: (entry?.uniqId || '').trim().toUpperCase(),
+        bil: (entry?.bil || '').trim(),
+        fullName: (entry?.nama || key).trim(),
+      });
+    }
+    for (const entry of recordValues) {
+      const key = normalizeStaffKey(entry?.nama || '');
+      if (!key || dedup.has(key)) continue;
+      dedup.set(key, {
+        uniqId: (entry.uniqId || '').trim().toUpperCase(),
+        bil: (entry.bil || '').trim(),
+        fullName: (entry.nama || key).trim(),
+      });
+    }
+
+    const compareNat = (aVal: string, bVal: string) => {
+      const aS = aVal.trim().toUpperCase();
+      const bS = bVal.trim().toUpperCase();
+      if (!aS && !bS) return 0;
+      if (!aS) return 1;
+      if (!bS) return -1;
+      const aN = aS.match(/^0*(\d+)$/);
+      const bN = bS.match(/^0*(\d+)$/);
+      if (aN && bN) {
+        const diff = parseInt(aN[1], 10) - parseInt(bN[1], 10);
+        if (diff !== 0) return diff;
+      }
+      const aM = aS.match(/^([A-Z]+?)0*(\d+)$/);
+      const bM = bS.match(/^([A-Z]+?)0*(\d+)$/);
+      if (aM && bM && aM[1] === bM[1]) {
+        const diff = parseInt(aM[2], 10) - parseInt(bM[2], 10);
+        if (diff !== 0) return diff;
+      }
+      return aS.localeCompare(bS);
+    };
+
+    return Array.from(dedup.values()).sort((a, b) => {
+      const uCmp = compareNat(a.uniqId, b.uniqId);
+      if (uCmp !== 0) return uCmp;
+      const bCmp = compareNat(a.bil || '', b.bil || '');
+      if (bCmp !== 0) return bCmp;
+      return a.fullName.localeCompare(b.fullName);
+    });
+  }, [sheetStaffNames, staffRecordsByName]);
 
   // Persist config & records locally
   useEffect(() => {
@@ -574,7 +673,8 @@ export default function App() {
         !remoteSheetUrl ||
         (!isFromGasRun &&
           (remoteSheetUrl.includes('1ibZUZIs6vFiwDVhNNa1G_K9Fz4oRmoIgtoGsJg3vp6c') ||
-            remoteSheetUrl.includes('1n_Esf6YOSVe1OuWiSoJHbXmYSAmcii8IADyfqoHekQQ')));
+            remoteSheetUrl.includes('1n_Esf6YOSVe1OuWiSoJHbXmYSAmcii8IADyfqoHekQQ') ||
+            remoteSheetUrl.includes('gid=151344881')));
       const legacyGasUrls = [
         'https://script.google.com/macros/s/AKfycbxMS0zt3vyURCHIuK442D81nC8s5ZCgujgjvp3Y00kSz4eumXkv1s9p7Vi3Cc1srfy4MQ/exec',
         'https://script.google.com/macros/s/AKfycbz7SsEI3L1zSljsJ5_nr4tjvNquojxa6a1tQWKLZzA9s8-xDHHpHQapmJUCgJbjmqCK5A/exec',
@@ -586,6 +686,7 @@ export default function App() {
         'https://script.google.com/macros/s/AKfycbzxQRBVfBGOOlRQoZfsekfU8ULNEV4aygDUEzQS0EOn8fTPrNcJQQ2x1q-Hs6N4u8tx5g/exec',
         'https://script.google.com/macros/s/AKfycbwkr0hiEuDjdWFfkYGqcD25hQpuGC4qA3054LQs6FDtANX3dT7wSR2o5J8ShwsXPuJlQg/exec',
         'https://script.google.com/macros/s/AKfycbwo658onRKeksqp4vULUYYMG31L9tvHNvZK9291MP3jOpwpZjDhpTbNarbd6LdvloLrMQ/exec',
+        'https://script.google.com/macros/s/AKfycbyFRgSIoMa1xl5HWIbx0NpDNSW4oLYwRUpVwWINqdpaeTXa7yrTArx2R7UobhIV58UNAw/exec',
       ];
       const remoteGasUrl =
         res.gasWebAppUrl && (isFromGasRun || !legacyGasUrls.includes(res.gasWebAppUrl))
@@ -753,6 +854,395 @@ export default function App() {
     };
   }, [appConfig.startDate, appConfig.endDate, appConfig.gasWebAppUrl, dateItems, targetSheetRefreshNonce]);
 
+  const handleAdminAuthChange = (authenticated: boolean) => {
+    setIsAdminAuthenticated(authenticated);
+    try {
+      if (authenticated) {
+        sessionStorage.setItem(STORAGE_ADMIN_SESSION_KEY, 'true');
+      } else {
+        sessionStorage.removeItem(STORAGE_ADMIN_SESSION_KEY);
+      }
+    } catch {
+      // Ignore storage write errors
+    }
+    if (!authenticated) {
+      setAdminSheetAlert(null);
+    }
+  };
+
+  const evaluateAndNotifySheetChanges = (
+    nextSnapshot: SheetMonitorSnapshot,
+    options?: { forceShowIfDiff?: boolean; customTitle?: string; customLead?: string }
+  ) => {
+    let prevSnapshot: SheetMonitorSnapshot | null = null;
+    try {
+      const rawPrev = localStorage.getItem(STORAGE_SHEET_MONITOR_SNAPSHOT_KEY);
+      if (rawPrev) {
+        prevSnapshot = JSON.parse(rawPrev) as SheetMonitorSnapshot;
+      }
+    } catch {
+      prevSnapshot = null;
+    }
+
+    try {
+      localStorage.setItem(STORAGE_SHEET_MONITOR_SNAPSHOT_KEY, JSON.stringify(nextSnapshot));
+    } catch {
+      // Ignore storage write errors
+    }
+
+    const formatRowLabels = (labels: string[]): string => {
+      if (labels.length <= 4) return labels.join(', ');
+      return `${labels.slice(0, 4).join(', ')} (+${labels.length - 4} lagi)`;
+    };
+
+    const diffRowDigests = (
+      prevRows?: SheetRowDigest[],
+      nextRows?: SheetRowDigest[]
+    ): { added: string[]; updated: string[]; removed: string[] } => {
+      if (!Array.isArray(prevRows) || !Array.isArray(nextRows)) {
+        return { added: [], updated: [], removed: [] };
+      }
+      const prevMap = new Map<string, SheetRowDigest>();
+      prevRows.forEach((r) => prevMap.set(r.key, r));
+      const nextMap = new Map<string, SheetRowDigest>();
+      nextRows.forEach((r) => nextMap.set(r.key, r));
+
+      const added: string[] = [];
+      const updated: string[] = [];
+      const removed: string[] = [];
+
+      nextRows.forEach((nr) => {
+        const pr = prevMap.get(nr.key);
+        if (!pr) {
+          added.push(nr.label);
+        } else if (pr.hash !== nr.hash) {
+          updated.push(nr.label);
+        }
+      });
+
+      prevRows.forEach((pr) => {
+        if (!nextMap.has(pr.key)) {
+          removed.push(pr.label);
+        }
+      });
+
+      return { added, updated, removed };
+    };
+
+    const changes: string[] = [];
+    let dataUpdateDetected = false;
+    let staffDirectoryUpdated = false;
+
+    if (options?.customLead) {
+      changes.push(options.customLead);
+    }
+
+    if (prevSnapshot) {
+      if (prevSnapshot.primary.spreadsheetId !== nextSnapshot.primary.spreadsheetId) {
+        changes.push(
+          `Fail Google Sheet 1 (Utama) bertukar daripada "${prevSnapshot.primary.spreadsheetName || prevSnapshot.primary.spreadsheetId || '-'}" kepada "${nextSnapshot.primary.spreadsheetName || nextSnapshot.primary.spreadsheetId || '-'}".`
+        );
+      }
+      if (prevSnapshot.primary.sheetName !== nextSnapshot.primary.sheetName) {
+        changes.push(
+          `Tab helaian aktif Sheet 1 berubah: "${prevSnapshot.primary.sheetName || '-'}" → "${nextSnapshot.primary.sheetName || '-'}".`
+        );
+      }
+      if (prevSnapshot.primary.rowCount !== nextSnapshot.primary.rowCount) {
+        const delta = nextSnapshot.primary.rowCount - prevSnapshot.primary.rowCount;
+        const deltaLabel = delta > 0 ? `+${delta}` : `${delta}`;
+        dataUpdateDetected = true;
+        changes.push(
+          `Bilangan rekod di Sheet 1 ("${nextSnapshot.primary.sheetName || 'Utama'}") berubah: ${prevSnapshot.primary.rowCount} → ${nextSnapshot.primary.rowCount} (${deltaLabel} rekod).`
+        );
+      }
+      if (
+        prevSnapshot.primary.dataHash &&
+        nextSnapshot.primary.dataHash &&
+        prevSnapshot.primary.dataHash !== nextSnapshot.primary.dataHash
+      ) {
+        dataUpdateDetected = true;
+        const rowDiff = diffRowDigests(prevSnapshot.primary.rowDigests, nextSnapshot.primary.rowDigests);
+        if (rowDiff.updated.length > 0) {
+          changes.push(
+            `Data rekod di Sheet 1 dikemaskini (${rowDiff.updated.length} pemohon): ${formatRowLabels(rowDiff.updated)}.`
+          );
+        }
+        if (rowDiff.added.length > 0) {
+          changes.push(
+            `Rekod baharu ditambah di Sheet 1 (${rowDiff.added.length} pemohon): ${formatRowLabels(rowDiff.added)}.`
+          );
+        }
+        if (rowDiff.removed.length > 0) {
+          changes.push(
+            `Rekod dipadam/berubah di Sheet 1: ${formatRowLabels(rowDiff.removed)}.`
+          );
+        }
+        if (rowDiff.updated.length === 0 && rowDiff.added.length === 0 && rowDiff.removed.length === 0) {
+          changes.push(
+            `Kandungan data sel pada Sheet 1 ("${nextSnapshot.primary.sheetName || 'Utama'}") dikemaskini di Google Sheet.`
+          );
+        }
+      }
+      if (
+        typeof prevSnapshot.primary.tabCount === 'number' &&
+        typeof nextSnapshot.primary.tabCount === 'number' &&
+        prevSnapshot.primary.tabCount !== nextSnapshot.primary.tabCount
+      ) {
+        changes.push(
+          `Bilangan tab dalam Google Sheet 1 berubah (${prevSnapshot.primary.tabCount} → ${nextSnapshot.primary.tabCount} tab).`
+        );
+      }
+      if (prevSnapshot.secondary.configured !== nextSnapshot.secondary.configured) {
+        changes.push(
+          nextSnapshot.secondary.configured
+            ? `Simpanan Dual Sheet (Sheet 2) telah diaktifkan pada tab "${nextSnapshot.secondary.sheetName || '-'}".`
+            : 'Simpanan Dual Sheet (Sheet 2) telah dinyahaktifkan.'
+        );
+      } else if (nextSnapshot.secondary.configured) {
+        if (prevSnapshot.secondary.spreadsheetId !== nextSnapshot.secondary.spreadsheetId) {
+          changes.push(
+            `Fail Google Sheet 2 bertukar kepada "${nextSnapshot.secondary.spreadsheetName || nextSnapshot.secondary.spreadsheetId || '-'}".`
+          );
+        }
+        if (prevSnapshot.secondary.sheetName !== nextSnapshot.secondary.sheetName) {
+          changes.push(
+            `Tab Sheet 2 berubah: "${prevSnapshot.secondary.sheetName || '-'}" → "${nextSnapshot.secondary.sheetName || '-'}".`
+          );
+        }
+        if (prevSnapshot.secondary.rowCount !== nextSnapshot.secondary.rowCount) {
+          const sDelta = nextSnapshot.secondary.rowCount - prevSnapshot.secondary.rowCount;
+          const sDeltaLabel = sDelta > 0 ? `+${sDelta}` : `${sDelta}`;
+          dataUpdateDetected = true;
+          changes.push(
+            `Bilangan rekod di Sheet 2 ("${nextSnapshot.secondary.sheetName || 'Salinan'}") berubah: ${prevSnapshot.secondary.rowCount} → ${nextSnapshot.secondary.rowCount} (${sDeltaLabel} rekod).`
+          );
+        }
+        if (
+          prevSnapshot.secondary.accessible &&
+          nextSnapshot.secondary.accessible &&
+          prevSnapshot.secondary.dataHash &&
+          nextSnapshot.secondary.dataHash &&
+          prevSnapshot.secondary.dataHash !== nextSnapshot.secondary.dataHash
+        ) {
+          dataUpdateDetected = true;
+          const secRowDiff = diffRowDigests(prevSnapshot.secondary.rowDigests, nextSnapshot.secondary.rowDigests);
+          if (secRowDiff.updated.length > 0) {
+            changes.push(
+              `Data rekod di Sheet 2 dikemaskini (${secRowDiff.updated.length} pemohon): ${formatRowLabels(secRowDiff.updated)}.`
+            );
+          } else if (secRowDiff.added.length === 0 && secRowDiff.removed.length === 0) {
+            changes.push(
+              `Kandungan data sel pada Sheet 2 ("${nextSnapshot.secondary.sheetName || 'Salinan'}") dikemaskini di Google Sheet.`
+            );
+          }
+        }
+      }
+
+      if (
+        prevSnapshot.staffDirectory?.dataHash &&
+        nextSnapshot.staffDirectory?.dataHash &&
+        prevSnapshot.staffDirectory.dataHash !== nextSnapshot.staffDirectory.dataHash
+      ) {
+        dataUpdateDetected = true;
+        staffDirectoryUpdated = true;
+        changes.push(
+          `Direktori "${nextSnapshot.staffDirectory.sheetName || 'ROSTER NAMA'}" dikemaskini di Google Sheet (${nextSnapshot.staffDirectory.rowCount} rekod staf).`
+        );
+      }
+
+      if (
+        (typeof prevSnapshot.mirrorRowCount === 'number' &&
+          typeof nextSnapshot.mirrorRowCount === 'number' &&
+          prevSnapshot.mirrorRowCount !== nextSnapshot.mirrorRowCount) ||
+        (prevSnapshot.mirrorDataHash &&
+          nextSnapshot.mirrorDataHash &&
+          prevSnapshot.mirrorDataHash !== nextSnapshot.mirrorDataHash)
+      ) {
+        dataUpdateDetected = true;
+        changes.push(
+          `Helaian Mirror ("${nextSnapshot.mirrorSheetName || 'MIRROR'}") dikemaskini (${nextSnapshot.mirrorRowCount ?? 0} baris).`
+        );
+      }
+
+      if (
+        nextSnapshot.lastDataUpdate &&
+        nextSnapshot.lastDataUpdate.id &&
+        prevSnapshot.lastDataUpdate?.id !== nextSnapshot.lastDataUpdate.id &&
+        nextSnapshot.lastDataUpdate.summary
+      ) {
+        dataUpdateDetected = true;
+        changes.push(
+          `Aktiviti terbaharu (${nextSnapshot.lastDataUpdate.source || 'Google Sheet'}): ${nextSnapshot.lastDataUpdate.summary}`
+        );
+      }
+    }
+
+    if (staffDirectoryUpdated) {
+      setStaffDirectoryRefreshNonce((n) => n + 1);
+    }
+
+    if (nextSnapshot.syncDiff) {
+      if (nextSnapshot.syncDiffType === 'content') {
+        changes.push(
+          `Kandungan data antara Sheet 1 dan Sheet 2 tidak sepadan walaupun kedua-duanya mempunyai ${nextSnapshot.primary.rowCount} rekod. Tekan "Segerakkan Sheet 1 → Sheet 2" untuk menyamakan data.`
+        );
+      } else {
+        changes.push(
+          `Perbezaan data dikesan antara Sheet 1 (${nextSnapshot.primary.rowCount} rekod) dan Sheet 2 (${nextSnapshot.secondary.rowCount} rekod). Tekan "Segerakkan Sheet 1 → Sheet 2" untuk menyamakan data.`
+        );
+      }
+    }
+    if (nextSnapshot.secondary.configured && !nextSnapshot.secondary.accessible && nextSnapshot.secondary.errorMessage) {
+      changes.push(`Amaran akses Sheet 2: ${nextSnapshot.secondary.errorMessage}`);
+    }
+
+    if (options?.forceShowIfDiff && changes.length === 0) {
+      changes.push(
+        `Status semasa: Semua data pada Sheet 1 ("${nextSnapshot.primary.sheetName || '-'}")${
+          nextSnapshot.secondary.configured ? ` dan Sheet 2 ("${nextSnapshot.secondary.sheetName || '-'}")` : ''
+        } adalah terkini tanpa perubahan baharu.`
+      );
+    }
+
+    const shouldPopup =
+      changes.length > 0 &&
+      (options?.forceShowIfDiff || nextSnapshot.signature !== lastAdminAlertSignatureRef.current);
+
+    if (shouldPopup && isAdminAuthenticated && appConfig.enableAdminSheetChangePopup !== false) {
+      lastAdminAlertSignatureRef.current = nextSnapshot.signature;
+      const nowDisplay = new Date().toLocaleString('ms-MY', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      setAdminSheetAlert({
+        id: `${Date.now()}`,
+        detectedAt: nowDisplay,
+        title:
+          options?.customTitle ||
+          (nextSnapshot.syncDiff
+            ? 'Amaran: Perbezaan Data Antara 2 Sheet Dikesan'
+            : dataUpdateDetected
+              ? 'Data Google Sheet Dikesan Dikemaskini!'
+              : 'Perubahan Google Sheet Dikesan'),
+        changes,
+        severity: nextSnapshot.syncDiff || (nextSnapshot.secondary.configured && !nextSnapshot.secondary.accessible)
+          ? 'warning'
+          : dataUpdateDetected
+            ? 'success'
+            : 'info',
+        snapshot: nextSnapshot,
+      });
+    }
+  };
+
+  const checkSheetChangesForAdmin = (forceShowIfDiff = false, customTitle?: string, customLead?: string) => {
+    if (!isAdminAuthenticated) return;
+    if (appConfig.enableAdminSheetChangePopup === false && !forceShowIfDiff) return;
+
+    const tempohTugasan = `${formatDateDisplay(appConfig.startDate)} - ${formatDateDisplay(appConfig.endDate)}`;
+    const firstDateHeader = dateItems[0]?.sheetColTitle || '';
+    const secUrl = (appConfig.secondarySpreadsheetUrl || '').trim();
+    const secTab = (appConfig.secondarySheetName || '').trim();
+    const primaryFallback = stripSheetGid(appConfig.recordSpreadsheetUrl);
+
+    const handleMonitorData = (res: unknown) => {
+      if (!res || typeof res !== 'object') return;
+      const snap = res as Partial<SheetMonitorSnapshot>;
+      if (snap.status !== 'ok' || !snap.primary || !snap.secondary) return;
+      evaluateAndNotifySheetChanges(snap as SheetMonitorSnapshot, {
+        forceShowIfDiff,
+        customTitle,
+        customLead,
+      });
+    };
+
+    const gasRun = window.google?.script?.run;
+    if (gasRun) {
+      gasRun
+        .withSuccessHandler(handleMonitorData)
+        .withFailureHandler(() => {})
+        .gasGetSheetMonitorStatus(secUrl, secTab, primaryFallback, tempohTugasan, firstDateHeader);
+    } else if (appConfig.gasWebAppUrl) {
+      const sep = appConfig.gasWebAppUrl.includes('?') ? '&' : '?';
+      const monitorUrl = `${appConfig.gasWebAppUrl}${sep}action=getSheetMonitorStatus&secondaryUrl=${encodeURIComponent(
+        secUrl
+      )}&secondarySheetName=${encodeURIComponent(secTab)}&fallbackPrimaryUrl=${encodeURIComponent(
+        primaryFallback
+      )}&tempoh=${encodeURIComponent(tempohTugasan)}&firstDate=${encodeURIComponent(
+        firstDateHeader
+      )}&t=${Date.now()}`;
+      fetch(monitorUrl, { method: 'GET', cache: 'no-store' })
+        .then(async (res) => {
+          const ct = res.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) return null;
+          return res.json();
+        })
+        .then(handleMonitorData)
+        .catch(() => {});
+    }
+  };
+
+  // Semakan Status & Perubahan Sheet (Admin) kini diaktifkan secara manual melalui Admin Panel sahaja (Auto popup dimatikan).
+  const handleManualCheckSheetChanges = () => {
+    checkSheetChangesForAdmin(true, 'Semakan Status & Perubahan Sheet (Admin)', 'Semakan status terkini fail Google Sheets utama, sekunder dan direktori staf.');
+  };
+
+  const handleSyncDualSheetFromPopup = () => {
+    const tempohTugasan = `${formatDateDisplay(appConfig.startDate)} - ${formatDateDisplay(appConfig.endDate)}`;
+    const firstDateHeader = dateItems[0]?.sheetColTitle || '';
+    const secUrl = (appConfig.secondarySpreadsheetUrl || '').trim();
+    const secTab = (appConfig.secondarySheetName || '').trim();
+    const primaryFallback = stripSheetGid(appConfig.recordSpreadsheetUrl);
+
+    const onSyncDone = (res: unknown) => {
+      setIsSyncingDualSheet(false);
+      const data = (res || {}) as { status?: string; message?: string };
+      if (data.status === 'ok') {
+        recordErrorLog('Dual Sheet Sync', 'Segerak Sheet 1 → Sheet 2 Berjaya', data.message || 'Data kedua-dua sheet telah disamakan.', 'success');
+        checkSheetChangesForAdmin(true, 'Dual Sheet Berjaya Disegerakkan', data.message || 'Data Sheet 1 telah disalin sama ke Sheet 2.');
+      } else {
+        recordErrorLog('Dual Sheet Sync', 'Ralat Segerak Dual Sheet', data.message || 'Gagal menyegerakkan data ke Sheet Kedua.', 'error');
+      }
+    };
+
+    const gasRun = window.google?.script?.run;
+    if (gasRun) {
+      setIsSyncingDualSheet(true);
+      gasRun
+        .withSuccessHandler(onSyncDone)
+        .withFailureHandler((err: unknown) => {
+          setIsSyncingDualSheet(false);
+          recordErrorLog('Dual Sheet Sync', 'Ralat Segerak Dual Sheet', String(err));
+        })
+        .gasSyncPrimaryToSecondary(secUrl, secTab, primaryFallback, tempohTugasan, firstDateHeader);
+    } else if (appConfig.gasWebAppUrl) {
+      setIsSyncingDualSheet(true);
+      fetch(appConfig.gasWebAppUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'syncPrimaryToSecondary',
+          secondarySpreadsheetUrl: secUrl,
+          secondarySheetName: secTab,
+          recordSpreadsheetUrl: primaryFallback,
+          tempohTugasan,
+          firstDateHeader,
+        }),
+      })
+        .then((r) => r.json())
+        .then(onSyncDone)
+        .catch((err) => {
+          setIsSyncingDualSheet(false);
+          recordErrorLog('Dual Sheet Sync', 'Ralat Segerak Dual Sheet', String(err));
+        });
+    }
+  };
+
   const rememberBrowserEmail = (rawEmail: string, setAsActive = true) => {
     const clean = rawEmail.trim();
     if (!isValidEmailAddress(clean)) return;
@@ -826,7 +1316,7 @@ export default function App() {
     };
   }, []);
 
-  // Hydrate staff directory ('Senarai Nama PPPU5')
+  // Hydrate staff directory ('ROSTER NAMA')
   useEffect(() => {
     let cancelled = false;
 
@@ -837,6 +1327,7 @@ export default function App() {
         sheetName?: string;
         sheetUrl?: string;
         totalRecords?: number;
+        staffList?: string[];
         directory?: Record<string, string>;
         recordsByName?: Record<string, StaffDirectoryEntry>;
         recordsByEmail?: Record<string, StaffDirectoryEntry>;
@@ -845,9 +1336,9 @@ export default function App() {
       if (cancelled || !res) return;
       if (res.status !== 'ok') {
         recordErrorLog(
-          'Senarai Nama PPPU5',
-          'Ralat Memuat Senarai Nama PPPU5',
-          res.message || 'Gagal membaca data daripada helaian Senarai Nama PPPU5 di Google Sheets.'
+          'ROSTER NAMA',
+          'Ralat Memuat ROSTER NAMA',
+          res.message || 'Gagal membaca data daripada helaian ROSTER NAMA di Google Sheets.'
         );
         return;
       }
@@ -860,21 +1351,35 @@ export default function App() {
       if (res.recordsByEmail) {
         setStaffRecordsByEmail((prev) => ({ ...prev, ...res.recordsByEmail }));
       }
-      const sheetLabel = res.sheetName || 'Senarai Nama PPPU5';
+      const rawStaffNames =
+        Array.isArray(res.staffList) && res.staffList.length > 0
+          ? res.staffList
+          : res.recordsByName
+            ? Object.values(res.recordsByName)
+                .map((entry) => entry?.nama || '')
+                .filter(Boolean)
+            : [];
+      if (rawStaffNames.length > 0) {
+        setSheetStaffNames(rawStaffNames);
+      }
+      const sheetLabel = res.sheetName || 'ROSTER NAMA';
+      setStaffDirectorySheetName(sheetLabel);
       const count =
         typeof res.totalRecords === 'number'
           ? res.totalRecords
-          : res.recordsByName
-            ? Object.keys(res.recordsByName).length
-            : res.directory
-              ? Object.keys(res.directory).length
-              : 0;
+          : rawStaffNames.length > 0
+            ? rawStaffNames.length
+            : res.recordsByName
+              ? Object.keys(res.recordsByName).length
+              : res.directory
+                ? Object.keys(res.directory).length
+                : 0;
       const dirLogKey = `${appConfig.gasWebAppUrl || 'gasRun'}|${sheetLabel}|${count}`;
       if (lastLoggedStaffDirKeyRef.current !== dirLogKey) {
         lastLoggedStaffDirKeyRef.current = dirLogKey;
         recordErrorLog(
-          'Senarai Nama PPPU5',
-          'Sambungan Senarai Nama PPP Berjaya',
+          'ROSTER NAMA',
+          'Sambungan ROSTER NAMA Berjaya',
           `Berjaya disambungkan ke helaian "${sheetLabel}" (${count} rekod PPP dimuatkan).`,
           'success'
         );
@@ -883,8 +1388,10 @@ export default function App() {
 
     const gasRun = window.google?.script?.run;
     if (gasRun) {
+      setIsLoadingStaffDirectory(true);
       gasRun
         .withSuccessHandler((res: unknown) => {
+          if (!cancelled) setIsLoadingStaffDirectory(false);
           if (res && typeof res === 'object') {
             applyDirectoryResponse(
               res as {
@@ -893,6 +1400,7 @@ export default function App() {
                 sheetName?: string;
                 sheetUrl?: string;
                 totalRecords?: number;
+                staffList?: string[];
                 directory?: Record<string, string>;
                 recordsByName?: Record<string, StaffDirectoryEntry>;
                 recordsByEmail?: Record<string, StaffDirectoryEntry>;
@@ -902,15 +1410,17 @@ export default function App() {
         })
         .withFailureHandler((err: unknown) => {
           if (!cancelled) {
+            setIsLoadingStaffDirectory(false);
             recordErrorLog(
-              'Senarai Nama PPPU5',
-              'Ralat Pelayan GAS (Senarai Nama PPPU5)',
+              'ROSTER NAMA',
+              'Ralat Pelayan GAS (ROSTER NAMA)',
               `Gagal memanggil gasGetStaffDirectory: ${String(err || 'Ralat pelayan tidak diketahui')}`
             );
           }
         })
         .gasGetStaffDirectory(appConfig.recordSpreadsheetUrl);
     } else if (appConfig.gasWebAppUrl) {
+      setIsLoadingStaffDirectory(true);
       const sep = appConfig.gasWebAppUrl.includes('?') ? '&' : '?';
       const dirQueryUrl = `${appConfig.gasWebAppUrl}${sep}action=getStaffDirectory&fallbackUrl=${encodeURIComponent(
         appConfig.recordSpreadsheetUrl
@@ -932,21 +1442,24 @@ export default function App() {
             sheetName?: string;
             sheetUrl?: string;
             totalRecords?: number;
+            staffList?: string[];
             directory?: Record<string, string>;
             recordsByName?: Record<string, StaffDirectoryEntry>;
             recordsByEmail?: Record<string, StaffDirectoryEntry>;
           };
         })
         .then((data) => {
+          if (!cancelled) setIsLoadingStaffDirectory(false);
           if (data) applyDirectoryResponse(data);
         })
         .catch((err: unknown) => {
           if (!cancelled) {
+            setIsLoadingStaffDirectory(false);
             const detail = err instanceof Error ? err.message : String(err || 'Ralat rangkaian');
             recordErrorLog(
-              'Senarai Nama PPPU5',
-              'Ralat Sambungan Senarai Nama PPPU5',
-              `Gagal menghubungi Google Apps Script untuk membaca Senarai Nama PPPU5: ${detail}`
+              'ROSTER NAMA',
+              'Ralat Sambungan ROSTER NAMA',
+              `Gagal menghubungi Google Apps Script untuk membaca ROSTER NAMA: ${detail}`
             );
           }
         });
@@ -955,7 +1468,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [appConfig.gasWebAppUrl, appConfig.recordSpreadsheetUrl]);
+  }, [appConfig.gasWebAppUrl, appConfig.recordSpreadsheetUrl, staffDirectoryRefreshNonce]);
 
   // Evaluate form open/closed status
   const formStatus = useMemo(() => {
@@ -1024,7 +1537,7 @@ export default function App() {
       'Tiada Nombor Telefon Dalam Simpanan',
       `Tiada nombor telefon dalam simpanan untuk nama ${
         staffName ? `"${staffName}"` : 'ini'
-      }.\n\nSila masukkan nombor telefon anda dan tekan butang Sahkan untuk terus menyimpan nama serta nombor telefon ke helaian Senarai Nama PPPU5.`,
+      }.\n\nSila masukkan nombor telefon anda dan tekan butang Sahkan untuk terus menyimpan nama serta nombor telefon ke helaian ROSTER NAMA.`,
       'warning',
       false,
       undefined,
@@ -1174,17 +1687,6 @@ export default function App() {
     }, 40);
   };
 
-  const handleDemoForceActivate = () => {
-    setAppConfig((prev) => ({ ...prev, forceStatus: 'OPEN' }));
-    setSubmittedSuccess(false);
-    showNotification(
-      'Mod Demo Aktif',
-      'Borang permohonan telah diaktifkan secara paksa untuk tujuan pengujian demo.',
-      'success',
-      false
-    );
-  };
-
   const handleDemoAutoTickAndOpen = () => {
     setChecks(WARNING_ITEMS.map(() => true));
     setShowStep1Alert(false);
@@ -1198,8 +1700,10 @@ export default function App() {
   const syncStaffByEmailIfEmpty = (targetEmail: string) => {
     const matchedEntry = staffRecordsByEmail[normalizeEmailKey(targetEmail)];
     if (matchedEntry && !namaPemohon.trim()) {
-      if (matchedEntry.nama && STAFF_NAMES.includes(matchedEntry.nama)) {
-        setNamaPemohon(matchedEntry.nama);
+      const matchedNameKey = matchedEntry.nama ? normalizeStaffKey(matchedEntry.nama) : '';
+      const matchedStaffItem = availableStaffNames.find((n) => normalizeStaffKey(n) === matchedNameKey);
+      if (matchedStaffItem) {
+        setNamaPemohon(matchedStaffItem);
       }
       if (matchedEntry.noTelefon) {
         setPhone(matchedEntry.noTelefon);
@@ -1278,7 +1782,7 @@ export default function App() {
     const targetSheetFallback = activeTargetSheetUrl || appConfig.recordSpreadsheetUrl;
     if (!gasRun && !appConfig.gasWebAppUrl) {
       recordErrorLog(
-        'Senarai Nama PPPU5',
+        'ROSTER NAMA',
         'Nama & No. Telefon Berjaya Direkodkan',
         `Rekod "${cleanName}" (${cleanPhone}) berjaya direkodkan secara setempat.`,
         'success'
@@ -1303,27 +1807,27 @@ export default function App() {
               ? (res as { status?: string; sheetName?: string; message?: string })
               : null;
           if (saveRes && saveRes.status === 'ok') {
-            const targetSheetLabel = saveRes.sheetName || 'Senarai Nama PPPU5';
+            const targetSheetLabel = saveRes.sheetName || 'ROSTER NAMA';
             recordErrorLog(
-              'Senarai Nama PPPU5',
+              'ROSTER NAMA',
               'Nama & No. Telefon Berjaya Direkodkan',
               `Rekod "${cleanName}" (${cleanPhone}) berjaya direkodkan ke helaian "${targetSheetLabel}".`,
               'success'
             );
           } else {
             recordErrorLog(
-              'Senarai Nama PPPU5',
+              'ROSTER NAMA',
               'Ralat Simpan Nama & No. Telefon',
-              saveRes?.message || `Gagal merekodkan "${cleanName}" (${cleanPhone}) ke helaian Senarai Nama PPPU5.`,
+              saveRes?.message || `Gagal merekodkan "${cleanName}" (${cleanPhone}) ke helaian ROSTER NAMA.`,
               'error'
             );
           }
         })
         .withFailureHandler((err: unknown) => {
           recordErrorLog(
-            'Senarai Nama PPPU5',
+            'ROSTER NAMA',
             'Ralat Simpan Nama & No. Telefon',
-            `Gagal merekodkan "${cleanName}" (${cleanPhone}) ke Senarai Nama PPPU5: ${String(err || 'Ralat pelayan GAS')}`,
+            `Gagal merekodkan "${cleanName}" (${cleanPhone}) ke ROSTER NAMA: ${String(err || 'Ralat pelayan GAS')}`,
             'error'
           );
         })
@@ -1350,18 +1854,18 @@ export default function App() {
         })
         .then((saveRes) => {
           if (saveRes && saveRes.status === 'ok') {
-            const targetSheetLabel = saveRes.sheetName || 'Senarai Nama PPPU5';
+            const targetSheetLabel = saveRes.sheetName || 'ROSTER NAMA';
             recordErrorLog(
-              'Senarai Nama PPPU5',
+              'ROSTER NAMA',
               'Nama & No. Telefon Berjaya Direkodkan',
               `Rekod "${cleanName}" (${cleanPhone}) berjaya direkodkan ke helaian "${targetSheetLabel}".`,
               'success'
             );
           } else {
             recordErrorLog(
-              'Senarai Nama PPPU5',
+              'ROSTER NAMA',
               'Ralat Simpan Nama & No. Telefon',
-              saveRes?.message || `Gagal merekodkan "${cleanName}" (${cleanPhone}) ke helaian Senarai Nama PPPU5.`,
+              saveRes?.message || `Gagal merekodkan "${cleanName}" (${cleanPhone}) ke helaian ROSTER NAMA.`,
               'error'
             );
           }
@@ -1369,9 +1873,9 @@ export default function App() {
         .catch((err: unknown) => {
           const detail = err instanceof Error ? err.message : String(err || 'Ralat rangkaian');
           recordErrorLog(
-            'Senarai Nama PPPU5',
+            'ROSTER NAMA',
             'Ralat Simpan Nama & No. Telefon',
-            `Gagal merekodkan "${cleanName}" (${cleanPhone}) ke Senarai Nama PPPU5: ${detail}`,
+            `Gagal merekodkan "${cleanName}" (${cleanPhone}) ke ROSTER NAMA: ${detail}`,
             'error'
           );
         });
@@ -1457,7 +1961,7 @@ export default function App() {
         recordErrorLog(
           'Carian No. Telefon',
           'Ralat Semakan No. Telefon',
-          `Ralat semasa menyemak nombor telefon bagi nama "${selectedName}" dalam Senarai Nama PPPU5: ${lookupErrorDetail}`
+          `Ralat semasa menyemak nombor telefon bagi nama "${selectedName}" dalam ROSTER NAMA: ${lookupErrorDetail}`
         );
         setPhoneLookupStatus(cachedPhone ? 'found' : 'missing');
         if (!cachedPhone) {
@@ -1469,7 +1973,7 @@ export default function App() {
       if (res && res.status === 'error') {
         recordErrorLog(
           'Carian No. Telefon',
-          'Ralat Semakan No. Telefon (Senarai Nama PPPU5)',
+          'Ralat Semakan No. Telefon (ROSTER NAMA)',
           res.message || `Pelayan GAS memulangkan ralat semasa menyemak nama "${selectedName}".`
         );
         setPhoneLookupStatus(cachedPhone ? 'found' : 'missing');
@@ -1826,12 +2330,19 @@ export default function App() {
     const fallbackSuratText =
       suratMode === 'upload' && suratFile ? `Fail Dimuat Naik: ${suratFile.name}` : cleanSuratLink;
 
+    const applicantNameKey = normalizeStaffKey(cleanName);
+    const applicantUniqId =
+      staffRecordsByName[applicantNameKey]?.uniqId ||
+      staffRecordsByName[cleanName]?.uniqId ||
+      '';
+
     const baseRecord: ApplicationRecord = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: new Date().toISOString(),
       email: cleanEmail,
       noTelefon: cleanPhone,
       namaPemohon: cleanName,
+      uniqId: applicantUniqId,
       tempohTugasan,
       dateColumns,
       sheetDateColumns,
@@ -1856,9 +2367,17 @@ export default function App() {
     const finalizeSave = (options?: {
       customMsg?: string;
       notifyUser?: boolean;
+      applicantUniqId?: string;
       savedFileUrl?: string;
       savedSheetUrl?: string;
       savedSheetName?: string;
+      secondarySave?: {
+        attempted?: boolean;
+        success?: boolean;
+        sheetName?: string;
+        sheetUrl?: string;
+        message?: string;
+      };
     }) => {
       const savedUrl = options?.savedFileUrl || '';
       const resolvedSavedSheetUrl =
@@ -1879,6 +2398,7 @@ export default function App() {
       }
       const finalRecord: ApplicationRecord = {
         ...baseRecord,
+        uniqId: options?.applicantUniqId || baseRecord.uniqId || applicantUniqId,
         suratKelulusan: savedUrl || baseRecord.suratKelulusan,
       };
       setRecords((prev) => [finalRecord, ...prev]);
@@ -1934,6 +2454,29 @@ export default function App() {
         'success'
       );
 
+      if (options?.secondarySave?.attempted) {
+        recordErrorLog(
+          'Simpanan Sheet Kedua (Dual Sheet)',
+          options.secondarySave.success
+            ? 'Salinan Data Disimpan ke Sheet Kedua'
+            : 'Amaran Simpanan Sheet Kedua',
+          options.secondarySave.message || '',
+          options.secondarySave.success ? 'success' : 'error'
+        );
+      }
+
+      if (isAdminAuthenticated && appConfig.enableAdminSheetChangePopup !== false) {
+        setTimeout(() => {
+          checkSheetChangesForAdmin(
+            true,
+            options?.secondarySave?.attempted
+              ? 'Kemaskini Rekod & Dual Sheet Dikesan'
+              : 'Rekod Baharu Sheet Dikesan',
+            `${cleanName} telah direkodkan. ${options?.secondarySave?.message || ''}`.trim()
+          );
+        }, 450);
+      }
+
       const shouldNotify =
         typeof options?.notifyUser === 'boolean'
           ? options.notifyUser
@@ -1960,6 +2503,8 @@ export default function App() {
       approvalFolderUrl: appConfig.approvalFolderUrl,
       enableSaveNotification: appConfig.enableSaveNotification !== false,
       recordSpreadsheetUrl: activeTargetSheetUrl || stripSheetGid(appConfig.recordSpreadsheetUrl),
+      secondarySpreadsheetUrl: appConfig.secondarySpreadsheetUrl || '',
+      secondarySheetName: appConfig.secondarySheetName || '',
     };
 
     const gasRun = window.google?.script?.run;
@@ -1972,9 +2517,17 @@ export default function App() {
             status?: string;
             message?: string;
             notifyUser?: boolean;
+            uniqId?: string;
             fileUrl?: string;
             sheetUrl?: string;
             sheetName?: string;
+            secondarySave?: {
+              attempted?: boolean;
+              success?: boolean;
+              sheetName?: string;
+              sheetUrl?: string;
+              message?: string;
+            };
           } | null;
           if (result && result.status === 'folder_error') {
             setConfirmModalOpen(false);
@@ -1987,9 +2540,11 @@ export default function App() {
             finalizeSave({
               customMsg: result.message,
               notifyUser: result.notifyUser,
+              applicantUniqId: result.uniqId,
               savedFileUrl: result.fileUrl,
               savedSheetUrl: result.sheetUrl,
               savedSheetName: result.sheetName,
+              secondarySave: result.secondarySave,
             });
           } else {
             setConfirmModalOpen(false);
@@ -2043,9 +2598,17 @@ export default function App() {
           status?: string;
           message?: string;
           notifyUser?: boolean;
+          uniqId?: string;
           fileUrl?: string;
           sheetUrl?: string;
           sheetName?: string;
+          secondarySave?: {
+            attempted?: boolean;
+            success?: boolean;
+            sheetName?: string;
+            sheetUrl?: string;
+            message?: string;
+          };
         };
         if (result.status === 'folder_error') {
           setIsSubmitting(false);
@@ -2071,9 +2634,11 @@ export default function App() {
         finalizeSave({
           customMsg: result.message || `Data berjaya disimpan ke helaian berkenaan (${tempohTugasan}).`,
           notifyUser: result.notifyUser,
+          applicantUniqId: result.uniqId,
           savedFileUrl: result.fileUrl,
           savedSheetUrl: result.sheetUrl,
           savedSheetName: result.sheetName,
+          secondarySave: result.secondarySave,
         });
       } catch (err) {
         setIsSubmitting(false);
@@ -2170,6 +2735,14 @@ export default function App() {
   const handleSaveAdminConfig = (nextConfig: AppConfig) => {
     const periodChanged =
       nextConfig.startDate !== appConfig.startDate || nextConfig.endDate !== appConfig.endDate;
+    const activatedChanged = nextConfig.forceStatus !== appConfig.forceStatus && nextConfig.forceStatus === 'OPEN';
+    const sheetSettingsChanged =
+      periodChanged ||
+      activatedChanged ||
+      stripSheetGid(nextConfig.recordSpreadsheetUrl) !== stripSheetGid(appConfig.recordSpreadsheetUrl) ||
+      nextConfig.secondarySpreadsheetUrl !== appConfig.secondarySpreadsheetUrl ||
+      nextConfig.secondarySheetName !== appConfig.secondarySheetName;
+
     const sanitizedNextConfig: AppConfig = periodChanged
       ? { ...nextConfig, recordSpreadsheetUrl: stripSheetGid(nextConfig.recordSpreadsheetUrl) }
       : nextConfig;
@@ -2179,6 +2752,30 @@ export default function App() {
       setLastSubmittedSheetUrl('');
       setLastSubmittedSheetName('');
     }
+
+    const triggerPostSaveSheetPopup = (resolvedPrimaryName?: string, wasSheetCreated?: boolean) => {
+      if (
+        sheetSettingsChanged &&
+        isAdminAuthenticated &&
+        sanitizedNextConfig.enableAdminSheetChangePopup !== false
+      ) {
+        setTimeout(() => {
+          checkSheetChangesForAdmin(
+            true,
+            wasSheetCreated ? 'Helaian Sasaran Interval Dicipta Automatik' : 'Perubahan Tetapan Sheet Disahkan (Admin)',
+            `${
+              wasSheetCreated && resolvedPrimaryName
+                ? `Helaian sasaran baharu "${resolvedPrimaryName}" berjaya dicipta secara automatik mengikut interval borang`
+                : `Konfigurasi sheet dikemaskini${resolvedPrimaryName ? ` (Sheet Utama: "${resolvedPrimaryName}")` : ''}`
+            }${
+              sanitizedNextConfig.secondarySpreadsheetUrl || sanitizedNextConfig.secondarySheetName
+                ? ' dengan Simpanan Dua Sheet (Dual Sheet) aktif.'
+                : '.'
+            }`
+          );
+        }, 350);
+      }
+    };
 
     const gasRun = window.google?.script?.run;
     if (gasRun) {
@@ -2191,6 +2788,8 @@ export default function App() {
             approvalFolderUrl?: string;
             sheetName?: string;
             sheetMatched?: boolean;
+            sheetCreated?: boolean;
+            sheetCreateError?: string;
             tajuk1?: string;
             footerText?: string;
             appVersion?: string | number;
@@ -2236,12 +2835,25 @@ export default function App() {
           });
           setDailySelections({});
           setAdminModalOpen(false);
+          if (result?.sheetCreated && result?.sheetName) {
+            recordErrorLog(
+              'Tetapan Admin',
+              'Helaian Sasaran Interval Dicipta',
+              `Helaian "${result.sheetName}" berjaya dicipta secara automatik apabila borang diaktifkan.`,
+              'success'
+            );
+          } else if (result?.sheetCreateError) {
+            recordErrorLog('Tetapan Admin', 'Ralat Cipta Helaian Interval', result.sheetCreateError, 'error');
+          }
           showNotification(
-            'Berjaya',
-            'Tetapan admin, versi, dan pautan Google Sheets telah berjaya disimpan ke helaian SETTINGS!',
+            result?.sheetCreated ? 'Borang Aktif & Helaian Dicipta' : 'Berjaya',
+            result?.sheetCreated && result?.sheetName
+              ? `Borang telah diaktifkan dan helaian sasaran "${result.sheetName}" berjaya dicipta secara automatik mengikut interval masa!`
+              : 'Tetapan admin, dual-sheet, versi, dan pautan Google Sheets telah berjaya disimpan ke helaian SETTINGS!',
             'success',
             false
           );
+          triggerPostSaveSheetPopup(result?.sheetName, result?.sheetCreated);
         })
         .withFailureHandler((err: unknown) => {
           recordErrorLog('Tetapan Admin', 'Ralat Simpan Tetapan', `Gagal menyimpan tetapan: ${String(err)}`);
@@ -2263,6 +2875,8 @@ export default function App() {
               approvalFolderUrl?: string;
               sheetName?: string;
               sheetMatched?: boolean;
+              sheetCreated?: boolean;
+              sheetCreateError?: string;
               tajuk1?: string;
               footerText?: string;
               appVersion?: string | number;
@@ -2307,6 +2921,23 @@ export default function App() {
                 ? String(res.versionUpdatedAt).trim()
                 : prev.versionUpdatedAt,
             }));
+            if (res.sheetCreated && res.sheetName) {
+              recordErrorLog(
+                'Tetapan Admin',
+                'Helaian Sasaran Interval Dicipta',
+                `Helaian "${res.sheetName}" berjaya dicipta secara automatik apabila borang diaktifkan.`,
+                'success'
+              );
+              showNotification(
+                'Borang Aktif & Helaian Dicipta',
+                `Tetapan disimpan dan helaian sasaran "${res.sheetName}" telah berjaya dicipta secara automatik di Google Sheets mengikut interval masa!`,
+                'success',
+                false
+              );
+            } else if (res.sheetCreateError) {
+              recordErrorLog('Tetapan Admin', 'Ralat Cipta Helaian Interval', res.sheetCreateError, 'error');
+            }
+            triggerPostSaveSheetPopup(res.sheetName, res.sheetCreated);
           }
         )
         .catch(() => {
@@ -2320,12 +2951,13 @@ export default function App() {
       setAppConfig(sanitizedNextConfig);
       setDailySelections({});
       setAdminModalOpen(false);
-      showNotification('Berjaya', 'Tetapan sistem, versi, dan pautan Google Sheets telah dikemaskini ke helaian SETTINGS.', 'success', false);
+      showNotification('Berjaya', 'Tetapan sistem, dual-sheet, versi, dan pautan Google Sheets telah dikemaskini ke helaian SETTINGS.', 'success', false);
     } else {
       setAppConfig(sanitizedNextConfig);
       setDailySelections({});
       setAdminModalOpen(false);
       showNotification('Berjaya', 'Tetapan sistem telah dikemaskini dan disimpan.', 'success', false);
+      triggerPostSaveSheetPopup();
     }
   };
 
@@ -2434,17 +3066,31 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col justify-between bg-slate-50 text-slate-800 relative">
-      {/* Top-Right Icon-Only Admin Panel Button */}
-      <button
-        type="button"
-        onClick={() => setAdminModalOpen(true)}
-        aria-label="Admin Panel"
-        title="Admin Panel"
-        className="absolute top-2.5 right-2.5 sm:top-4 sm:right-4 z-30 w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/95 hover:bg-sky-50 text-sky-700 hover:text-sky-800 border border-slate-200 shadow-md backdrop-blur-sm flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
-      >
-        <Settings className="w-4 h-4 sm:w-5 sm:h-5" />
-        <span className="sr-only">Admin Panel</span>
-      </button>
+      {/* Top-Right Icon-Only Admin Panel Button (+ Semak Sheet button ONLY when Admin session active) */}
+      <div className="absolute top-2.5 right-2.5 sm:top-4 sm:right-4 z-30 flex items-center gap-1.5">
+        {isAdminAuthenticated && (
+          <button
+            type="button"
+            onClick={() => checkSheetChangesForAdmin(true, 'Semakan Status & Perubahan Sheet (Admin)')}
+            aria-label="Semak Perubahan Sheet (Admin)"
+            title="Semak Perubahan Sheet (Akses Admin)"
+            className="h-9 sm:h-10 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-500 shadow-md flex items-center gap-1.5 text-[11px] font-semibold transition-colors"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Pantau Sheet</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => setAdminModalOpen(true)}
+          aria-label="Admin Panel"
+          title="Admin Panel"
+          className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/95 hover:bg-sky-50 text-sky-700 hover:text-sky-800 border border-slate-200 shadow-md backdrop-blur-sm flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+        >
+          <Settings className="w-4 h-4 sm:w-5 sm:h-5" />
+          <span className="sr-only">Admin Panel</span>
+        </button>
+      </div>
 
       <main className="max-w-4xl mx-auto w-full p-2.5 sm:p-6 lg:p-8 flex-grow">
         {/* Top Header & Full-Width Logo Banner */}
@@ -2483,7 +3129,7 @@ export default function App() {
               PERMOHONAN JADUAL TUGAS PPP U5
             </h1>
 
-            <div className="mt-1.5 flex flex-col items-center justify-center gap-0.5 text-[11px] sm:text-sm text-slate-500">
+            <div className="mt-1.5 flex flex-col items-center justify-center gap-1 text-[11px] sm:text-sm text-slate-500">
               <span className="font-medium text-slate-600">{appConfig.tajuk1 || DEFAULT_CONFIG.tajuk1}</span>
               <span className="font-semibold text-sky-800">
                 Versi {normalizeAppVersion(appConfig.appVersion, DEFAULT_CONFIG.appVersion)}
@@ -2491,23 +3137,25 @@ export default function App() {
                   ? ` (${appConfig.editionName || DEFAULT_CONFIG.editionName})`
                   : ''}
               </span>
-            </div>
-
-            <div className="mt-3.5 sm:mt-4 flex flex-col sm:flex-row sm:flex-wrap justify-center items-stretch sm:items-center gap-2 sm:gap-2.5">
-              <a
-                href={effectiveSheetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={
-                  effectiveSheetName
-                    ? `Buka helaian sasaran: ${effectiveSheetName}`
-                    : `Buka Rekod Permohonan Roster (${formatDateDisplay(appConfig.startDate)} - ${formatDateDisplay(appConfig.endDate)})`
-                }
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 px-3.5 py-2.5 sm:py-2 rounded-xl transition-colors border border-sky-200 min-h-[42px] sm:min-h-[40px]"
-              >
-                <ExternalLink className="w-4 h-4 shrink-0" />
-                <span>Buka Rekod Permohonan Roster</span>
-              </a>
+              {!appConfig.isGoLive && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    showNotification(
+                      'Makluman: Versi Demo',
+                      `Versi ${normalizeAppVersion(appConfig.appVersion, DEFAULT_CONFIG.appVersion)} ini adalah Versi Demo (percubaan sistem) bagi tujuan ujian dan semakan aliran kerja permohonan jadual tugas PPP U5.`,
+                      'error',
+                      false,
+                      undefined,
+                      'Faham'
+                    )
+                  }
+                  className="mt-1 inline-flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 active:bg-red-800 text-white font-bold text-[11px] sm:text-xs px-3 py-1.5 rounded-lg shadow-sm border border-red-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-1"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>VERSI INI ADALAH VERSI DEMO</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -2523,16 +3171,6 @@ export default function App() {
               {formStatus.reason ||
                 'Tempoh permohonan jadual bertugas bagi tarikh yang ditetapkan telah ditutup atau tarikh akhir telah berlalu.'}
             </p>
-            <div className="pt-2">
-              <button
-                type="button"
-                onClick={handleDemoForceActivate}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-amber-600 hover:bg-amber-700 text-white font-semibold py-2.5 px-5 rounded-xl text-xs sm:text-sm transition-colors min-h-[44px]"
-              >
-                <Zap className="w-4 h-4 shrink-0" />
-                <span>Mod Demo: Paksa Buka Borang Sekarang</span>
-              </button>
-            </div>
           </section>
         )}
 
@@ -2908,9 +3546,19 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label htmlFor="namaPemohon" className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">
-                      NAMA PEMOHON (SUSUNAN IKUT ABJAD) <span className="text-red-500">*</span>
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <label htmlFor="namaPemohon" className="block text-xs sm:text-sm font-bold text-slate-800">
+                        NAMA PEMOHON (SUSUNAN IKUT ABJAD) <span className="text-red-500">*</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setRosterListOpen(true)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 hover:text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 px-2.5 py-1 rounded-lg transition-colors"
+                      >
+                        <Users className="w-3.5 h-3.5 shrink-0" />
+                        <span>Senarai Penuh &amp; UNIQ ID</span>
+                      </button>
+                    </div>
                     <select
                       ref={namaPemohonRef}
                       id="namaPemohon"
@@ -2924,9 +3572,9 @@ export default function App() {
                       }`}
                     >
                       <option value="">-- Sila Pilih Nama --</option>
-                      {STAFF_NAMES.map((staff) => (
+                      {availableStaffNames.map((staff) => (
                         <option key={staff} value={staff}>
-                          {staff}
+                          {formatStaffDisplayName(staff)}
                         </option>
                       ))}
                     </select>
@@ -2940,7 +3588,7 @@ export default function App() {
                       {phoneLookupStatus === 'checking' ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700">
                           <Loader2 className="w-3 h-3 animate-spin" />
-                          <span>Menyemak Senarai Nama PPPU5...</span>
+                          <span>Menyemak ROSTER NAMA...</span>
                         </span>
                       ) : phoneVerified ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
@@ -3369,11 +4017,23 @@ export default function App() {
         open={adminModalOpen}
         config={appConfig}
         records={records}
+        isAdminAuthenticated={isAdminAuthenticated}
+        onAdminAuthChange={handleAdminAuthChange}
         onClose={() => setAdminModalOpen(false)}
         onSaveConfig={handleSaveAdminConfig}
         onClearRecords={() => setRecords([])}
         onDeleteRecord={(id) => setRecords((prev) => prev.filter((item) => item.id !== id))}
         onRecordLog={recordErrorLog}
+        onOpenRosterList={() => setRosterListOpen(true)}
+        activeTargetSheetName={activeTargetSheetName}
+        onCheckSheetChanges={handleManualCheckSheetChanges}
+      />
+
+      <AdminSheetChangePopupModal
+        alert={isAdminAuthenticated ? adminSheetAlert : null}
+        isSyncingDual={isSyncingDualSheet}
+        onSyncDualNow={handleSyncDualSheetFromPopup}
+        onDismiss={() => setAdminSheetAlert(null)}
       />
 
       <SubmitConfirmationModal
@@ -3402,6 +4062,16 @@ export default function App() {
         onClose={() => setLogHistoryOpen(false)}
       />
 
+      <RosterListModal
+        open={rosterListOpen}
+        entries={rosterDisplayEntries}
+        sheetName={staffDirectorySheetName}
+        isLiveFromSheet={sheetStaffNames.length > 0 || Object.keys(staffRecordsByName).length > 0}
+        isLoading={isLoadingStaffDirectory}
+        onRefresh={() => setStaffDirectoryRefreshNonce((prev) => prev + 1)}
+        onClose={() => setRosterListOpen(false)}
+      />
+
       <NotificationModal
         notification={notification}
         sheetUrl={effectiveSheetUrl}
@@ -3411,13 +4081,6 @@ export default function App() {
           setNotification((prev) => ({ ...prev, open: false, onAfterClose: undefined }));
           cb?.();
         }}
-      />
-
-      <SplashNotificationModal
-        open={showSplashPopup}
-        tajuk1={appConfig.tajuk1 || DEFAULT_CONFIG.tajuk1}
-        appVersion={normalizeAppVersion(appConfig.appVersion, DEFAULT_CONFIG.appVersion)}
-        onClose={handleCloseSplash}
       />
     </div>
   );

@@ -72,7 +72,7 @@ export const ADMIN_GUIDELINE_SECTIONS: GuidelineStep[] = [
       'Pantau penghantaran yang direkodkan secara tempatan dan muat turun salinan CSV melalui tab "Rekod".',
     bullets: [
       'Setiap permohonan yang berjaya dihantar dipaparkan bersama nama pemohon, tempoh tugasan, e-mel, nombor telefon, bilangan hari syif, dan pautan Surat Kelulusan.',
-      'Klik "Muat Turun CSV" untuk mengeksport data mengikut susunan lajur helaian rasmi (Timestamp, Email Address, PERINGATAN PENTING, NAMA PEMOHON, Date: D/M/YYYY, Surat Kelulusan).',
+      'Klik "Muat Turun CSV" untuk mengeksport data mengikut susunan lajur helaian rasmi (Timestamp, Email Address, PERINGATAN PENTING, UNIQ ID, NAMA PEMOHON, 1 DIS / 16 DIS, Surat Kelulusan).',
       'Gunakan ikon tong sampah untuk memadam rekod individu atau butang "Padam Semua" bagi membersihkan senarai simpanan tempatan pelayar.',
     ],
   },
@@ -95,8 +95,8 @@ export const ADMIN_GUIDELINE_SECTIONS: GuidelineStep[] = [
       'Pantau status penghantaran dan kesan ralat rangkaian atau kebenaran melalui butang "Log History" di halaman utama.',
     bullets: [
       'Setiap simpanan berjaya akan dicatat dalam Log History dengan label hijau: "Data berjaya disimpan ke helaian \'...\'." beserta cap masa.',
-      'Sebarang ralat sambungan GAS, carian direktori Senarai Nama PPPU5, atau ralat folder Drive direkodkan dengan label merah berserta punca ralat.',
-      'Buka Google Sheet melalui butang "Buka Rekod Permohonan Roster" untuk menyemak helaian tempoh tugasan dan helaian Senarai Nama PPPU5.',
+      'Sebarang ralat sambungan GAS, carian direktori ROSTER NAMA, atau ralat folder Drive direkodkan dengan label merah berserta punca ralat.',
+      'Buka Google Sheet melalui butang "Buka Rekod Permohonan Roster" untuk menyemak helaian tempoh tugasan dan helaian ROSTER NAMA.',
     ],
   },
 ];
@@ -141,7 +141,7 @@ export const USER_GUIDELINE_SECTIONS: GuidelineStep[] = [
     stepNumber: 4,
     title: 'Semakan & Pengesahan No. Telefon Bimbit',
     summary:
-      'Sistem akan mencari nombor telefon anda daripada direktori Senarai Nama PPPU5 dan memerlukan pengesahan sebelum penghantaran.',
+      'Sistem akan mencari nombor telefon anda daripada direktori ROSTER NAMA dan memerlukan pengesahan sebelum penghantaran.',
     bullets: [
       'Apabila nama dipilih, sistem menyemak nombor telefon sedia ada secara automatik.',
       'Jika nombor telefon dipaparkan, semak ketepatannya (atau masukkan nombor baharu jika bertukar nombor).',

@@ -8,6 +8,20 @@ export interface GasScriptRunMethods {
   gasGetStaffDirectory: (fallbackUrl?: string) => void;
   gasLookupStaffPhone: (namaPemohon: string, fallbackUrl?: string, email?: string) => void;
   gasSaveStaffPhone: (data: unknown) => void;
+  gasGetSheetMonitorStatus: (
+    secondaryUrl?: string,
+    secondarySheetName?: string,
+    fallbackPrimaryUrl?: string,
+    tempohTugasan?: string,
+    firstDateHeader?: string
+  ) => void;
+  gasSyncPrimaryToSecondary: (
+    secondaryUrl?: string,
+    secondarySheetName?: string,
+    fallbackPrimaryUrl?: string,
+    tempohTugasan?: string,
+    firstDateHeader?: string
+  ) => void;
   getGoogleUserSession: () => void;
 }
 

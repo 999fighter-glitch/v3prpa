@@ -16,6 +16,12 @@ export interface AppConfig {
   appVersion: string;
   editionName: string;
   versionUpdatedAt: string;
+  secondarySpreadsheetUrl: string;
+  secondarySheetName: string;
+  enableAdminSheetChangePopup: boolean;
+  isGoLive: boolean;
+  hideSelectedButton: boolean;
+  adminAccessCode: string;
 }
 
 export interface RosterPeriod {
@@ -42,6 +48,7 @@ export interface ApplicationRecord {
   email: string;
   noTelefon: string;
   namaPemohon: string;
+  uniqId?: string;
   tempohTugasan: string;
   dateColumns: string[];
   sheetDateColumns: string[];
@@ -78,8 +85,20 @@ export const SHIFT_OPTIONS: ShiftOption[] = [
   { value: 'KURSUS', label: 'KURSUS' },
   { value: 'M.TEAM', label: 'M.TEAM' },
   { value: 'MESYUARAT', label: 'MESYUARAT' },
-  { value: 'LAIN-LAIN', label: 'LAIN-LAIN' },
+  { value: 'SAPINA', label: 'SAPINA' },
 ];
+
+export function formatStaffDisplayName(raw: string): string {
+  const clean = String(raw || '')
+    .replace(/\bPPP\d+\b/gi, '')
+    .replace(/\bUNIQ\s*ID\b/gi, '')
+    .replace(/[^a-zA-Z\s\.\,\-\(\)\/\'@]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const binIndex = clean.search(/\b(BIN|BINTI|B\.|BT\.?)\b/i);
+  const nameWithoutBin = binIndex !== -1 ? clean.slice(0, binIndex).trim() : clean;
+  return nameWithoutBin.split(/\s+/).filter(Boolean).slice(0, 4).join(' ');
+}
 
 export const STAFF_NAMES: string[] = [
   'ABD RAHMAN BIN ABD. AZIZ',
@@ -115,7 +134,7 @@ export const STAFF_NAMES: string[] = [
   'MUHAMMAD HAFIZZAT AIMAN BIN MOHD YUNUS',
   'SITI NURAISYAH BINTI MOHAMAD',
   'NURUL SYAZWANI BINTI OSMAN',
-];
+].sort((a, b) => formatStaffDisplayName(a).localeCompare(formatStaffDisplayName(b)));
 
 export const WARNING_ITEMS: string[] = [
   '1. PERMOHONAN ADALAH UNTUK TEMPOH TUGASAN ...',
@@ -151,9 +170,9 @@ export const DEFAULT_CONFIG: AppConfig = {
   forceStatus: 'OPEN',
   svName: 'En. Ravi',
   recordSpreadsheetUrl:
-    'https://docs.google.com/spreadsheets/d/1DE-YQdkf6l8dhb-iv6GYOXnAsIEpFKKChzMOVV6GgqA/edit#gid=151344881',
+    'https://docs.google.com/spreadsheets/d/1DE-YQdkf6l8dhb-iv6GYOXnAsIEpFKKChzMOVV6GgqA/edit#gid=508352913',
   gasWebAppUrl:
-    'https://script.google.com/macros/s/AKfycby8AKPL8DO-KOk220KCtDl4DRI_HrSccKmQoxCEA0V1tILhkC6ICy8Z4DAofJR_2Jo9hg/exec',
+    'https://script.google.com/macros/s/AKfycbw1dKOpSJYoiy6TCb_MPJgFLqEBIJViYGomYPqiB3hlq3YfRJaYTPNzfeKVPvu6ix_btw/exec',
   approvalFolderUrl:
     'https://drive.google.com/drive/folders/1uzm7dR-aCCh6u_xTqFsL532g6aXgkVRoNVX3SsUnKnvEEGFAR_SqY8sU9dXrtxph4o1bDv3f',
   enableSaveNotification: true,
@@ -163,6 +182,12 @@ export const DEFAULT_CONFIG: AppConfig = {
   appVersion: '3.0',
   editionName: 'Edisi Terkini Dis 2026',
   versionUpdatedAt: 'Disember 2026',
+  secondarySpreadsheetUrl: '',
+  secondarySheetName: '',
+  enableAdminSheetChangePopup: true,
+  isGoLive: false,
+  hideSelectedButton: false,
+  adminAccessCode: 'ADMIN007',
 };
 
 export function normalizeAppVersion(raw: unknown, fallback = '3.0'): string {
@@ -260,10 +285,12 @@ export function generateDateItems(startDate: string, endDate: string): Generated
     const monthNum = curr.getMonth() + 1;
     const yearNum = curr.getFullYear();
     const isoKey = `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+    const monthShorts = ['JAN', 'FEB', 'MAC', 'APR', 'MEI', 'JUN', 'JUL', 'OGOS', 'SEP', 'OKT', 'NOV', 'DIS'];
+    const monthShort = monthShorts[monthNum - 1] || 'DIS';
     items.push({
       isoKey,
       fullColTitle: `${dateStr} (${dayName})`,
-      sheetColTitle: `Date: ${dayNum}/${monthNum}/${yearNum}`,
+      sheetColTitle: `${dayNum} ${monthShort}`,
       dateStr,
       dayName,
       isWeekend: dayIndex === 0 || dayIndex === 6,
